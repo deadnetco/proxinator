@@ -6,6 +6,7 @@ module.exports = {
 	forward: require("./forward"),
 	socks5: require("./socks5"),
 	chain: require("./chain"),
-	agent: require("./agent")
+	agent: require("./agent"),
+	httpsAgent: require("./agent").https
 };
 

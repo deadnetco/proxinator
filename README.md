@@ -33,7 +33,7 @@ proxy.http.listen(8080);
 ## Features
 
 - **Servers** — Forward (HTTP CONNECT), Reverse (SNI), SOCKS5
-- **Clients** — Forward, SOCKS5, Reverse (direct), Chaining, http.Agent
+- **Clients** — Forward, SOCKS5, Reverse (direct), Chaining, http/https Agents
 - **Utilities** — SNI parser, DNS randomization + caching + bogus response filtering, load balancer, measurement + throttling streams, hostname obfuscation
 
 ## Usage
@@ -213,23 +213,38 @@ const lookup = proxinator.utils.dnsLookup();
 proxinator.client.chain([proxyA, proxyB], target, { lookup });
 ```
 
-#### http.Agent
+#### http.Agent / https.Agent
 
-Use proxy chains as a drop-in agent for `http.request` and `https.request`:
+Use proxy chains as a drop-in agent: `client.agent` for `http.request`, `client.httpsAgent` for `https.request` (Node refuses an http.Agent for https:// URLs). The HTTPS agent runs TLS to the target inside the tunnel, with SNI and certificate checks against the requested hostname. Any mix of HTTP, HTTPS and SOCKS5 proxies works:
 
 ```javascript
 const proxinator = require("proxinator");
 const http = require("http");
+const https = require("https");
 
-const agent = proxinator.client.agent([
+const proxies = [
 	new URL("http://proxy-a.example.com:8080"),
 	new URL("socks5://proxy-b.example.com:1080")
-]);
+];
 
-http.get("http://example.com", { agent }, (res) => {
+http.get("http://example.com", { agent: proxinator.client.agent(proxies) }, (res) => {
 	res.pipe(process.stdout);
 });
+
+https.get("https://example.com", { agent: proxinator.client.httpsAgent(proxies) }, (res) => {
+	res.pipe(process.stdout);
+});
+
+// got and similar clients take one agent per protocol
+got("https://example.com", {
+	agent: {
+		http: proxinator.client.agent(proxies),
+		https: proxinator.client.httpsAgent(proxies)
+	}
+});
 ```
+
+Both agents take `{ lookup, family, timeout, connect }`; `timeout` (ms) bounds each hop's setup (CONNECT / SOCKS handshake).
 
 #### Split IP + SNI (Agent Connect Transform)
 
@@ -240,7 +255,7 @@ const proxinator = require("proxinator");
 const https = require("https");
 const nipio = require("proxinator").utils.obfuscator.nipio;
 
-const agent = proxinator.client.agent([
+const agent = proxinator.client.httpsAgent([
 	new URL("http://proxy.example.com:8080")
 ], {
 	connect: (host, port) => {
@@ -251,7 +266,7 @@ const agent = proxinator.client.agent([
 });
 
 // Proxy sees CONNECT to "c0a80101.nip.io:443"
-// TLS SNI is "example.com" (set automatically by Node's https module)
+// TLS SNI is "example.com" (the requested hostname)
 https.get("https://example.com", { agent }, (res) => {
 	res.pipe(process.stdout);
 });

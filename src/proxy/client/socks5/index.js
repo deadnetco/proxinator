@@ -4,7 +4,7 @@
  */
 const SocksClient = require("socks").SocksClient;
 
-/** @type {number} SOCKS handshake timeout in ms */
+/** @type {number} Default SOCKS handshake timeout in ms */
 const CONNECT_TIMEOUT = 30000;
 
 /**
@@ -12,8 +12,10 @@ const CONNECT_TIMEOUT = 30000;
  * @param {URL} proxy - SOCKS proxy URL (supports socks5://, with optional username:password)
  * @param {URL} target - Target URL (uses hostname and port, e.g. tcp://example.com:443)
  * @param {Object} [options] - Optional settings
- * @param {Function} [options.lookup] - DNS lookup function. Ignored for SOCKS5 (proxy resolves hostnames).
- * @param {net.Socket} [options.socket] - Pre-existing socket to send SOCKS handshake through (for proxy chaining).
+ * @param {Function} [options.lookup] - DNS lookup function for the proxy's own hostname. The target hostname is always resolved by the proxy.
+ * @param {number} [options.family] - IP address family (4 or 6) for reaching the proxy.
+ * @param {net.Socket} [options.socket] - Pre-existing socket to send SOCKS handshake through (for proxy chaining). Skips lookup when provided.
+ * @param {number} [options.timeout] - Connect + SOCKS handshake timeout in ms (default: 30000)
  * @returns {Promise<net.Socket>} Connected socket tunneled through the proxy
  */
 module.exports = (proxy, target, options) => {
@@ -30,8 +32,20 @@ module.exports = (proxy, target, options) => {
 			host: target.hostname,
 			port: parseInt(target.port, 10) || 80
 		},
-		timeout: CONNECT_TIMEOUT
+		timeout: opts.timeout > 0 ? opts.timeout : CONNECT_TIMEOUT
 	};
+
+	if (opts.lookup || opts.family) {
+		socksOpts.socket_options = {};
+
+		if (opts.lookup) {
+			socksOpts.socket_options.lookup = opts.lookup;
+		}
+
+		if (opts.family) {
+			socksOpts.socket_options.family = opts.family;
+		}
+	}
 
 	if (proxy.username) {
 		socksOpts.proxy.userId = decodeURIComponent(proxy.username);

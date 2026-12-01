@@ -7,7 +7,7 @@
  */
 const net = require("net");
 
-/** @type {number} TCP connect timeout in ms */
+/** @type {number} Default TCP connect timeout in ms */
 const CONNECT_TIMEOUT = 30000;
 
 /**
@@ -17,6 +17,7 @@ const CONNECT_TIMEOUT = 30000;
  * @param {Function} [options.lookup] - DNS lookup function (e.g. from cacheable-lookup). Uses system DNS when omitted.
  * @param {net.Socket} [options.socket] - Pre-existing socket to return directly (for proxy chaining). Skips connection when provided.
  * @param {number} [options.family] - IP address family (4 or 6). Restricts DNS resolution to IPv4 or IPv6 only.
+ * @param {number} [options.timeout] - TCP connect timeout in ms (default: 30000)
  * @returns {Promise<net.Socket>} Connected socket
  */
 module.exports = (url, options) => {
@@ -26,10 +27,12 @@ module.exports = (url, options) => {
 		return Promise.resolve(opts.socket);
 	}
 
+	const timeout = opts.timeout > 0 ? opts.timeout : CONNECT_TIMEOUT;
+
 	const connectOptions = {
 		port: url.port || 80,
 		host: url.hostname,
-		timeout: CONNECT_TIMEOUT
+		timeout: timeout
 	};
 
 	if (opts.lookup) {
@@ -43,7 +46,10 @@ module.exports = (url, options) => {
 	const socket = net.connect(connectOptions);
 
 	const onConnectTimeout = () => {
-		socket.destroy(new Error(`Connect timeout after ${CONNECT_TIMEOUT}ms (${url})`));
+		const error = new Error(`Connect timeout after ${timeout}ms (${url})`);
+		error.code = "ETIMEDOUT";
+
+		socket.destroy(error);
 	};
 
 	socket.on("timeout", onConnectTimeout);

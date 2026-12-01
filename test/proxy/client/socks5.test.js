@@ -254,4 +254,47 @@ describe("SOCKS5 Proxy Client", () => {
 			});
 		});
 	});
+	it("should dial the proxy through the lookup option", (done) => {
+		const proxy = createSocks5Server();
+		servers.push(proxy.server);
+
+		proxy.server.listen(0, "127.0.0.1", () => {
+			const lookedUp = [];
+			const lookup = (hostname, options, callback) => {
+				lookedUp.push(hostname);
+
+				if (options.all) {
+					return callback(null, [{ address: "127.0.0.1", family: 4 }]);
+				}
+
+				callback(null, "127.0.0.1", 4);
+			};
+
+			const proxyUrl = new URL("socks5://socks.test:" + proxy.server.address().port);
+
+			socks5Client(proxyUrl, new URL("tcp://example.com:443"), { lookup: lookup }).then((socket) => {
+				assert.deepStrictEqual(lookedUp, ["socks.test"]);
+				socket.destroy();
+				done();
+			}).catch(done);
+		});
+	});
+
+	it("should time out a proxy that never answers the handshake", (done) => {
+		const blackhole = net.createServer(() => {});
+		servers.push(blackhole);
+
+		blackhole.listen(0, "127.0.0.1", () => {
+			const proxyUrl = new URL("socks5://127.0.0.1:" + blackhole.address().port);
+			const start = Date.now();
+
+			socks5Client(proxyUrl, new URL("tcp://example.com:443"), { timeout: 100 }).then(() => {
+				done(new Error("Should have rejected"));
+			}).catch((error) => {
+				assert.ok(Date.now() - start < 2000, "took " + (Date.now() - start));
+				assert.ok(/timed out/i.test(error.message), error.message);
+				done();
+			});
+		});
+	});
 });

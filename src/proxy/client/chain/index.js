@@ -38,6 +38,7 @@ const getClient = (proxy) => {
  * @param {Object} [options] - Optional settings
  * @param {Function} [options.lookup] - DNS lookup function. Only used for the first hop (subsequent hops go through the tunnel).
  * @param {number} [options.family] - IP address family (4 or 6). Only used for the first hop.
+ * @param {number} [options.timeout] - Setup timeout in ms for each hop (CONNECT / SOCKS handshake, or TCP connect when there are no proxies)
  * @returns {Promise<net.Socket>} Connected socket tunneled through all proxies
  */
 module.exports = (proxies, target, options) => {
@@ -64,6 +65,10 @@ module.exports = (proxies, target, options) => {
 			}
 
 			const hopOpts = {};
+
+			if (opts.timeout) {
+				hopOpts.timeout = opts.timeout;
+			}
 
 			if (i === 0) {
 				if (opts.lookup) {

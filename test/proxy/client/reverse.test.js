@@ -97,4 +97,17 @@ describe("Reverse Proxy Client", () => {
 			});
 		});
 	});
+	it("should time out a connect after the timeout option", (done) => {
+		// Non-routable address: the SYN is never answered
+		reverseClient(new URL("tcp://10.255.255.1:81"), { timeout: 100 }).then((socket) => {
+			const start = Date.now();
+
+			socket.on("error", (error) => {
+				assert.strictEqual(error.code, "ETIMEDOUT");
+				assert.ok(error.message.includes("after 100ms"));
+				assert.ok(Date.now() - start < 2000);
+				done();
+			});
+		});
+	});
 });
