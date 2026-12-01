@@ -30,6 +30,58 @@ proxy.on("connection", (connection) => {
 proxy.http.listen(8080);
 ```
 
+## Recipes
+
+### Rotating proxy pool with failover
+
+One local proxy in front of many upstreams: every client tunnel goes out through a weighted-random upstream (HTTP, HTTPS and SOCKS5 mixed), and a dead upstream is skipped before the client ever sees an error. Runnable version with auth and logging: [`examples/rotatingPool.js`](examples/rotatingPool.js).
+
+```bash
+UPSTREAMS="socks5://user:pass@10.0.0.1:1080#3,http://10.0.0.2:8080" node examples/rotatingPool.js
+curl -x http://127.0.0.1:8080 https://ifconfig.co/json
+```
+
+The core of it:
+
+```javascript
+const proxinator = require("proxinator");
+
+const upstreams = [
+	{ url: new URL("socks5://user:pass@10.0.0.1:1080"), weight: 3 },
+	{ url: new URL("http://10.0.0.2:8080"), weight: 1 }
+];
+
+const lookup = proxinator.utils.dnsLookup(); // random resolvers + cache, sinkholes filtered
+const server = proxinator.server.forward({ idleTimeout: 5 * 60 * 1000 });
+
+server.on("connection", (connection) => {
+	const tried = [];
+
+	const dial = () => {
+		const untried = upstreams.filter((upstream) => tried.indexOf(upstream) === -1);
+
+		if (untried.length === 0) {
+			return connection.error(new Error("Bad Gateway"), 502);
+		}
+
+		const pool = proxinator.utils.balancer();
+		pool.addMany(untried.map((upstream) => ({ candidate: upstream, weight: upstream.weight })));
+
+		const upstream = pool.getRandomCandidate();
+		tried.push(upstream);
+
+		// chain() speaks CONNECT to http/https upstreams and SOCKS5 to socks5/socks5h
+		proxinator.client.chain([upstream.url], connection.getDestination(), { lookup, timeout: 5000 })
+			.then((socket) => connection.bind(socket, { headers: { "X-Upstream-Proxy": upstream.url.host } }))
+			.catch(dial); // upstream down or too slow: fail over to the next one
+	};
+
+	dial();
+});
+
+server.http.listen(8080);
+```
+
 ## Features
 
 - **Servers** — Forward (HTTP CONNECT), Reverse (SNI), SOCKS5

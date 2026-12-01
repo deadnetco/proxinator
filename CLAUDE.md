@@ -42,6 +42,10 @@ Proxinator is a composable Node.js proxy toolkit library supporting forward (HTT
 - `src/measure/slowdown/index.js` — Transform stream throttling throughput to a target bytes/sec by delaying each chunk. Accepts optional `rate` (defaults to 1 MiB/s). Exposes `getRate()`, emits "slowdown" events with the applied per-chunk delay (ms). Inverse of speed/bandwidth meters; pluggable into bind() like the others
 - `src/measure/chain/index.js` — Chains multiple transform factories into one, forwarding events
 
+### Examples (`examples/`)
+- `examples/rotatingPool.js` — Runnable recipe featured in the README: CONNECT server over a weighted pool of mixed HTTP/SOCKS5 upstreams (`UPSTREAMS="url#weight,..."`), fails over to an untried upstream on dial error/timeout (502 when all fail), optional Basic auth (`PROXY_USER`/`PROXY_PASS`), `X-Upstream-Proxy` header
+- `examples/advancedRouting.js`, `forwardProxy.js`, `forwardClient.js`, `reverseProxy.js`, `measureProxy.js` — minimal per-feature examples
+
 ### Dev Tools (`dev/`)
 - `dev/dns-checker.js` — Validates DNS servers and generates `data/valid-dns-servers.json`
 - `dev/benchmark/index.js` — `yarn benchmark`. Compares direct vs forward/socks5/reverse on localhost: conn/s, connect & RTT latency, download/upload MiB/s. Forks `dev/benchmark/proxies` (proxinator servers) and `dev/benchmark/targets` (echo/bulk/sink servers) so each runs on its own event loop. Every tunnel starts with a real captured ClientHello so reverse can route by SNI (`<target>.bench`). Env tunables: `BENCH_MODES`, `BENCH_CONNECTIONS`, `BENCH_CONCURRENCY`, `BENCH_PINGS`, `BENCH_MB`, `BENCH_STREAMS`
