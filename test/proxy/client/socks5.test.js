@@ -292,9 +292,40 @@ describe("SOCKS5 Proxy Client", () => {
 				done(new Error("Should have rejected"));
 			}).catch((error) => {
 				assert.ok(Date.now() - start < 2000, "took " + (Date.now() - start));
-				assert.ok(/timed out/i.test(error.message), error.message);
+				assert.strictEqual(error.code, "ETIMEDOUT");
+				assert.strictEqual(error.phase, "tcp-connected");
+				assert.strictEqual(error.address, "127.0.0.1");
+				assert.ok(error.message.includes("SOCKS5 timeout after 100ms at tcp-connected to 127.0.0.1"), error.message);
 				done();
 			});
+		});
+	});
+	it("should keep the socket error code when the proxy refuses the connection", (done) => {
+		const closed = net.createServer();
+
+		closed.listen(0, "127.0.0.1", () => {
+			const port = closed.address().port;
+
+			closed.close(() => {
+				socks5Client(new URL("socks5://127.0.0.1:" + port), new URL("tcp://example.com:443")).then(() => {
+					done(new Error("Should have rejected"));
+				}).catch((error) => {
+					assert.strictEqual(error.code, "ECONNREFUSED");
+					done();
+				});
+			});
+		});
+	});
+
+	it("should report tcp-pending when the proxy never accepts the TCP connection", (done) => {
+		// Non-routable address: the SYN is never answered
+		socks5Client(new URL("socks5://10.255.255.1:1080"), new URL("tcp://example.com:443"), { timeout: 100 }).then(() => {
+			done(new Error("Should have rejected"));
+		}).catch((error) => {
+			assert.strictEqual(error.code, "ETIMEDOUT");
+			assert.strictEqual(error.phase, "tcp-pending");
+			assert.strictEqual(error.address, "10.255.255.1");
+			done();
 		});
 	});
 });

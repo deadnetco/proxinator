@@ -2,6 +2,7 @@ const assert = require("assert");
 const http = require("http");
 const net = require("net");
 const chainClient = require("../../../src/proxy/client/chain");
+const createSocks5Server = require("../../../src/proxy/server/socks5");
 
 describe("Chain Proxy Client", () => {
 	let servers = [];
@@ -184,6 +185,33 @@ describe("Chain Proxy Client", () => {
 					done();
 				});
 			});
+		});
+	});
+
+	it("should treat socks5h:// as SOCKS5 and leave the hostname to the proxy", (done) => {
+		const proxy = createSocks5Server();
+		const destinations = [];
+
+		proxy.on("connection", (connection) => {
+			destinations.push(connection.getDestination().host);
+
+			connection.bind(new net.Socket());
+			connection.socket.end("via socks5h");
+		});
+
+		proxy.tcp.listen(0, "127.0.0.1", () => {
+			const proxyUrl = new URL("socks5h://127.0.0.1:" + proxy.tcp.address().port);
+
+			chainClient([proxyUrl], new URL("tcp://example.com:443")).then((socket) => {
+				socket.on("data", (data) => {
+					assert.strictEqual(data.toString(), "via socks5h");
+					assert.deepStrictEqual(destinations, ["example.com:443"]);
+					socket.destroy();
+					proxy.close().then(() => {
+						done();
+					});
+				});
+			}).catch(done);
 		});
 	});
 

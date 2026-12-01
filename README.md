@@ -164,6 +164,8 @@ proxinator.client.socks5(proxy, target).then((socket) => {
 });
 ```
 
+The target hostname is always resolved by the proxy (`socks5h://` URLs are accepted by `chain`/agents as the same thing). Options match the forward client: `lookup`/`family` for reaching the proxy, and `timeout` (default 30s) covering connect + handshake. Errors look like the forward client's: a refused or reset connection rejects with the socket error and its `code`, and a timeout rejects with `code: "ETIMEDOUT"`, `phase` (`tcp-pending`, `tcp-connected`) and the proxy `address`.
+
 #### Pre-existing Sockets
 
 Clients can also accept a pre-existing socket for manual chaining:
@@ -183,7 +185,7 @@ proxinator.client.reverse(target, { socket: existingSocket });
 
 #### Proxy Chaining
 
-Chain connections through multiple proxies. Each proxy becomes a hop through the previous tunnel. Supports mixing HTTP, HTTPS, and SOCKS5 proxies:
+Chain connections through multiple proxies. Each proxy becomes a hop through the previous tunnel. Supports mixing HTTP, HTTPS, and SOCKS5 proxies (`socks5://` or `socks5h://` — the same thing here, since the SOCKS5 client always lets the proxy resolve the target hostname):
 
 ```javascript
 const proxinator = require("proxinator");

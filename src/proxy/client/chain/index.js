@@ -1,17 +1,23 @@
 /**
  * Proxy chain client - chains multiple proxies into a single tunnel.
  * Each proxy becomes a hop through the previous tunnel.
- * Protocol is determined from the proxy URL (http/https → forward, socks5 → socks5).
+ * Protocol is determined from the proxy URL (http/https → forward, socks5/socks5h → socks5).
  */
 const forward = require("../forward");
 const reverse = require("../reverse");
 const socks5 = require("../socks5");
 
-/** @type {Object.<string, Function>} Map of protocol to client function */
+/**
+ * Map of protocol to client function. socks5h ("SOCKS5, proxy resolves the
+ * hostname", as curl and requests spell it) is an alias: the socks5 client
+ * always sends the target hostname to the proxy.
+ * @type {Object.<string, Function>}
+ */
 const clients = {
 	http: forward,
 	https: forward,
-	socks5: socks5
+	socks5: socks5,
+	socks5h: socks5
 };
 
 /**
@@ -33,7 +39,7 @@ const getClient = (proxy) => {
 
 /**
  * Chain an array of proxies into a single socket
- * @param {URL[]} proxies - Array of proxy URLs to chain through (in order). Protocol determines the client used per hop (http/https → forward, socks5 → socks5).
+ * @param {URL[]} proxies - Array of proxy URLs to chain through (in order). Protocol determines the client used per hop (http/https → forward, socks5/socks5h → socks5).
  * @param {URL} target - Final destination URL
  * @param {Object} [options] - Optional settings
  * @param {Function} [options.lookup] - DNS lookup function. Only used for the first hop (subsequent hops go through the tunnel).
