@@ -9,6 +9,7 @@ const normalizeFamily = require("../../../utils/ip").normalizeFamily;
 const tunnel = require("../../../utils/tunnel");
 const args = require("../arguments");
 
+/** @type {string} Default Proxy-agent header value */
 const PROXY_AGENT = "Proxinator";
 
 /** @type {string} Port assumed when a CONNECT authority omits it (portless CONNECT means HTTPS in practice) */
@@ -28,15 +29,16 @@ const DEFAULT_CONNECT_PORT = "443";
  * @param {number} statusCode - HTTP status code
  * @param {string} statusMessage - HTTP status message
  * @param {object} [headers] - Additional headers
+ * @param {string} [proxyAgent] - Proxy-agent header value (default: "Proxinator")
  */
-const writeResponse = (_req, socket, statusCode, statusMessage, headers) => {
+const writeResponse = (_req, socket, statusCode, statusMessage, headers, proxyAgent) => {
 	if (socket.destroyed || !socket.writable) {
 		return;
 	}
 
 	const responseHeaders = Object.assign({
 		"Connection": "Close",
-		"Proxy-agent": PROXY_AGENT
+		"Proxy-agent": proxyAgent || PROXY_AGENT
 	}, headers);
 
 	const headerLines = Object.keys(responseHeaders).map((name) => {
@@ -57,12 +59,15 @@ const writeResponse = (_req, socket, statusCode, statusMessage, headers) => {
  * @param {http.Server|Object} [httpServerOptional] - Existing HTTP server to wrap (creates new if omitted), or options. Plain (non-CONNECT) requests get 405 unless this server already has a "request" listener
  * @param {Object} [options] - Optional settings (may also be passed as the only argument)
  * @param {number} [options.idleTimeout] - Default idle timeout (ms) for every bind(); bind's own idleTimeout overrides it
+ * @param {number} [options.maxLifetime] - Default max tunnel lifetime (ms) for every bind(); bind's own maxLifetime overrides it
+ * @param {string} [options.proxyAgent] - Proxy-agent header value on every response (default: "Proxinator")
  * @returns {object} Server with `on("connection", handler)` and `http` property
  */
 module.exports = (httpServerOptional, options) => {
 	const normalized = args.server(httpServerOptional, options);
 	const opts = normalized.options;
 	const httpServer = normalized.server || http.createServer();
+	const proxyAgent = opts.proxyAgent || PROXY_AGENT;
 
 	const server = {
 		http: httpServer,
@@ -85,7 +90,7 @@ module.exports = (httpServerOptional, options) => {
 						"Allow": "CONNECT",
 						"Connection": "close",
 						"Content-Length": "0",
-						"Proxy-agent": PROXY_AGENT
+						"Proxy-agent": proxyAgent
 					});
 					res.end();
 				});
@@ -200,7 +205,7 @@ module.exports = (httpServerOptional, options) => {
 					error: (error, statusOptional, headersOptional) => {
 						const status = statusOptional ? +statusOptional : 400;
 
-						writeResponse(req, clientSocket, status, error.message, headersOptional);
+						writeResponse(req, clientSocket, status, error.message, headersOptional, proxyAgent);
 
 						connection.end();
 					},
@@ -209,14 +214,16 @@ module.exports = (httpServerOptional, options) => {
 					 * Bind client socket to a target socket, piping data both ways.
 					 * Sends "200 Connection Established" to client before piping.
 					 * @param {net.Socket} socket - Target socket to pipe to/from
-					 * Call as bind(socket, { up, down, idleTimeout }); the positional
+					 * Call as bind(socket, { up, down, idleTimeout, headers }); the positional
 					 * bind(socket, up, down, options) form is still accepted.
 					 * @param {Object|stream.Transform} [upOrOptions] - Options, or the server-to-client transform (positional form)
 					 * @param {stream.Transform} [upOrOptions.up] - Optional transform stream for server-to-client data
 					 * @param {stream.Transform} [upOrOptions.down] - Optional transform stream for client-to-server data
+					 * @param {object} [upOrOptions.headers] - Extra headers on the "200 Connection Established" response
 					 * @param {number} [upOrOptions.idleTimeout] - Destroy the tunnel after this many ms with no traffic in either direction; emits "timeout" on the server. Defaults to the server's idleTimeout
+					 * @param {number} [upOrOptions.maxLifetime] - Destroy the tunnel this many ms after bind(), even with traffic; emits "timeout" on the server. Defaults to the server's maxLifetime
 					 * @param {stream.Transform} [down] - Positional form only: client-to-server transform
-					 * @param {Object} [options] - Positional form only: { idleTimeout }
+					 * @param {Object} [options] - Positional form only: { idleTimeout, maxLifetime }
 					 */
 					bind: (socket, upOrOptions, down, options) => {
 						const bindOptions = args.bind(upOrOptions, down, options, opts);
@@ -225,12 +232,13 @@ module.exports = (httpServerOptional, options) => {
 							socket.write(connection._head);
 						}
 
-						writeResponse(req, clientSocket, 200, "Connection Established");
+						writeResponse(req, clientSocket, 200, "Connection Established", bindOptions.headers, proxyAgent);
 
 						tunnel(clientSocket, socket, {
 							up: bindOptions.up,
 							down: bindOptions.down,
 							idleTimeout: bindOptions.idleTimeout,
+							maxLifetime: bindOptions.maxLifetime,
 							onError: (error) => {
 								server._emitError(error, connection);
 							},

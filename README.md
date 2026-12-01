@@ -141,6 +141,14 @@ proxinator.client.forward(proxy, target).then((socket) => {
 });
 ```
 
+The CONNECT handshake times out after 30s by default; pass `timeout` (ms) to change it. A timeout rejects with `code: "ETIMEDOUT"` plus `phase` (`pre-socket`, `tcp-pending`, `tcp-connected`, `tls-connected`) and the resolved proxy `address`, so a dead dial, a slow TLS handshake and a proxy that never answers the CONNECT can be told apart:
+
+```javascript
+proxinator.client.forward(proxy, target, { timeout: 5000 }).catch((error) => {
+	console.log(error.phase, error.address); // e.g. "tcp-connected", "203.0.113.7"
+});
+```
+
 #### SOCKS5 Proxy Client
 
 Connect through an upstream SOCKS5 proxy:
@@ -434,6 +442,10 @@ const filteredLookup = proxinator.utils.dnsLookup(null, {
 	maxBogusRetries: 5                      // retry up to 5 times (default: 3)
 });
 
+// IPv4-only resolver: AAAA queries return [] without asking a server, so a slow
+// or failing AAAA answer from a random server can never fail the lookup
+const ipv4Lookup = proxinator.utils.dnsLookup(null, { ipv6: false });
+
 // Disable bogus filtering entirely:
 const unfilteredLookup = proxinator.utils.dnsLookup(null, { bogusRanges: [], bogusIPs: [] });
 
@@ -449,7 +461,7 @@ proxinator.client.reverse(target, { family: 6 });
 const ipv4Agent = proxinator.client.agent([proxyA], { lookup, family: 4 });
 ```
 
-The random resolver picks public DNS servers from all over the world, and some of them sit behind national DNS censorship. The Great Firewall of China and Russian ISPs (enforcing the national blocklist) answer blocked domains — VPN and proxy hosts among them — with sinkhole IPs: block pages or blackhole addresses that refuse or drop every connection. Once cached, such an answer breaks every dial to that host. `DEFAULT_BOGUS_IPS` (exported from `proxinator.utils.dns`) lists known sinkholes; an answer containing one is retried on other random servers, which protects lookups from DNS blocks in those countries. The bundled `data/valid-dns-servers.json` also excludes Russian and Chinese resolvers.
+The random resolver picks public DNS servers from all over the world, and some of them sit behind national DNS censorship. The Great Firewall of China and Russian ISPs (enforcing the national blocklist) answer blocked domains — VPN and proxy hosts among them — with sinkhole IPs: block pages or blackhole addresses that refuse or drop every connection. Once cached, such an answer breaks every dial to that host. `DEFAULT_BOGUS_IPS` (exported from `proxinator.utils.dns`) lists known sinkholes; an answer containing one is retried on other random servers, which protects lookups from DNS blocks in those countries. Bogus IPs still present after the last retry are dropped from the answer, and a lookup left with none fails instead of returning (and caching) a sinkhole. Filtering works for plain resolve calls and for the `{ ttl: true }` calls `dnsCache` makes. The bundled `data/valid-dns-servers.json` also excludes Russian and Chinese resolvers.
 
 #### Hostname Obfuscation
 
@@ -501,11 +513,11 @@ Available events:
 - `"connection"` — new connection accepted
 - `"close"` — connection socket closed
 - `"error"` — socket error during bind or SNI parsing (benign teardown errors such as `ECONNRESET` are not reported)
-- `"timeout"` — tunnel closed by `idleTimeout` (see below)
+- `"timeout"` — tunnel closed by `idleTimeout` or `maxLifetime` (see below)
 
 #### Tunnel Lifecycle
 
-`bind(socket, { up?, down?, idleTimeout? })` behaves the same on every server (`up` transforms target-to-client data, `down` client-to-target; the older positional `bind(socket, up, down, options)` still works):
+`bind(socket, { up?, down?, idleTimeout?, maxLifetime?, headers? })` behaves the same on every server (`up` transforms target-to-client data, `down` client-to-target; the older positional `bind(socket, up, down, options)` still works):
 
 - A half-close is forwarded as a half-close: when one side finishes sending (FIN), the other direction stays open, so a target can still reply after reading the client's EOF.
 - Any socket error aborts the tunnel and destroys both sides.
@@ -520,6 +532,24 @@ server.on("connection", (connection) => {
 
 server.on("timeout", (connection) => {
 	console.log("Idle tunnel closed:", connection.getRemoteHost());
+});
+```
+
+- `maxLifetime` (ms) caps how long a tunnel may live even while traffic flows (long-polling, streaming), so no tunnel pins a socket pair forever. Like `idleTimeout` it can be set per `bind()` or as a server default, and emits `"timeout"`:
+
+```javascript
+proxinator.server.forward({ idleTimeout: 5 * 60 * 1000, maxLifetime: 60 * 60 * 1000 });
+```
+
+On the forward server, `headers` adds response headers to the `200 Connection Established` reply (e.g. to tell the client which upstream it was routed through), and the `proxyAgent` factory option sets the `Proxy-agent` header on every reply (default `Proxinator`):
+
+```javascript
+const server = proxinator.server.forward({ proxyAgent: "My-Proxy" });
+
+server.on("connection", (connection) => {
+	proxinator.client.forward(upstream, connection.getDestination()).then((socket) => {
+		connection.bind(socket, { headers: { "X-Upstream-Proxy": upstream.host } });
+	});
 });
 ```
 

@@ -206,4 +206,54 @@ describe("Tunnel", () => {
 			ends.target.destroy();
 		});
 	});
+	it("should destroy a busy tunnel after maxLifetime", () => {
+		let timeouts = 0;
+
+		return createTunnel({
+			maxLifetime: 150,
+			onTimeout: () => {
+				timeouts++;
+			}
+		}).then((ends) => {
+			ends.client.resume();
+
+			// Traffic keeps flowing, so only the lifetime cap can close it
+			const timer = setInterval(() => {
+				ends.target.write("tick");
+			}, 30);
+
+			return new Promise((resolve) => {
+				ends.client.on("end", resolve);
+			}).then(() => {
+				clearInterval(timer);
+
+				assert.strictEqual(timeouts, 1);
+				assert.ok(ends.clientSocket.destroyed);
+				assert.ok(ends.socket.destroyed);
+
+				ends.client.destroy();
+				ends.target.destroy();
+			});
+		});
+	});
+
+	it("should not fire maxLifetime after the tunnel closed on its own", () => {
+		let timeouts = 0;
+
+		return createTunnel({
+			maxLifetime: 100,
+			onTimeout: () => {
+				timeouts++;
+			}
+		}).then((ends) => {
+			ends.client.destroy();
+			ends.target.destroy();
+
+			return new Promise((resolve) => {
+				setTimeout(resolve, 200);
+			}).then(() => {
+				assert.strictEqual(timeouts, 0);
+			});
+		});
+	});
 });

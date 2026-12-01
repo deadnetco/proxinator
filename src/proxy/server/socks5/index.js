@@ -136,6 +136,7 @@ const parseAuth = (data) => {
  * @param {net.Server|Object} [tcpServerOptional] - Existing TCP server to wrap (creates new if omitted), or options
  * @param {Object} [options] - Optional settings (may also be passed as the only argument)
  * @param {number} [options.idleTimeout] - Default idle timeout (ms) for every bind(); bind's own idleTimeout overrides it
+ * @param {number} [options.maxLifetime] - Default max tunnel lifetime (ms) for every bind(); bind's own maxLifetime overrides it
  * @param {Function} [options.authenticate] - Auth validator: ({username, password, remoteAddress, remotePort, localAddress, localPort}) => Promise<boolean>|boolean. Called for every connection. Credentials are undefined when client uses no-auth. When omitted, accepts all connections.
  * @returns {object} Server with `on("connection", handler)` and `tcp` property
  */
@@ -229,8 +230,9 @@ module.exports = (tcpServerOptional, options) => {
 							 * @param {stream.Transform} [upOrOptions.up] - Optional transform stream for server-to-client data
 							 * @param {stream.Transform} [upOrOptions.down] - Optional transform stream for client-to-server data
 							 * @param {number} [upOrOptions.idleTimeout] - Destroy the tunnel after this many ms with no traffic in either direction; emits "timeout" on the server. Defaults to the server's idleTimeout
+							 * @param {number} [upOrOptions.maxLifetime] - Destroy the tunnel this many ms after bind(), even with traffic; emits "timeout" on the server. Defaults to the server's maxLifetime
 							 * @param {stream.Transform} [down] - Positional form only: client-to-server transform
-							 * @param {Object} [options] - Positional form only: { idleTimeout }
+							 * @param {Object} [options] - Positional form only: { idleTimeout, maxLifetime }
 							 */
 							bind: (socket, upOrOptions, down, options) => {
 								const bindOptions = args.bind(upOrOptions, down, options, opts);
@@ -241,6 +243,7 @@ module.exports = (tcpServerOptional, options) => {
 									up: bindOptions.up,
 									down: bindOptions.down,
 									idleTimeout: bindOptions.idleTimeout,
+									maxLifetime: bindOptions.maxLifetime,
 									onError: (error) => {
 										server._emitError(error, connection);
 									},

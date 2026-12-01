@@ -7,6 +7,7 @@
  * - Any error aborts the tunnel: both sockets are destroyed.
  * - Benign teardown errors are not reported.
  * - Optional idle timeout destroys a tunnel with no traffic in either direction.
+ * - Optional max lifetime destroys a tunnel after a fixed time, busy or not.
  */
 
 /** @type {string[]} Error codes that are normal teardown noise, not worth reporting */
@@ -21,7 +22,8 @@ const BENIGN_ERRORS = ["ECONNRESET", "EPIPE", "ERR_STREAM_WRITE_AFTER_END"];
  * @param {stream.Transform} [options.down] - Transform for client-to-target data
  * @param {number} [options.idleTimeout] - Destroy the tunnel after this many ms with no traffic (0 or omitted: never)
  * @param {Function} [options.onError] - Called with errors that are not benign teardown noise
- * @param {Function} [options.onTimeout] - Called when the idle timeout destroys the tunnel
+ * @param {number} [options.maxLifetime] - Destroy the tunnel this many ms after it was set up, even with traffic (0 or omitted: never)
+ * @param {Function} [options.onTimeout] - Called once when the idle timeout or max lifetime destroys the tunnel
  */
 module.exports = (clientSocket, socket, options) => {
 	const opts = options || {};
@@ -63,28 +65,40 @@ module.exports = (clientSocket, socket, options) => {
 	clientSocket.on("error", onError);
 	socket.on("error", onError);
 
+	let timedOut = false;
+
+	const onTimeout = () => {
+		if (timedOut) {
+			return;
+		}
+
+		timedOut = true;
+		destroy();
+
+		if (opts.onTimeout) {
+			opts.onTimeout();
+		}
+	};
+
 	// Socket timeouts reset on reads and writes, and every chunk is read on one
 	// socket and written on the other, so traffic in either direction keeps
 	// both alive.
 	if (opts.idleTimeout > 0) {
-		let timedOut = false;
-
-		const onIdle = () => {
-			if (timedOut) {
-				return;
-			}
-
-			timedOut = true;
-			destroy();
-
-			if (opts.onTimeout) {
-				opts.onTimeout();
-			}
-		};
-
 		[clientSocket, socket].forEach((each) => {
 			each.setTimeout(opts.idleTimeout);
-			each.on("timeout", onIdle);
+			each.on("timeout", onTimeout);
+		});
+	}
+
+	// A hard cap for tunnels that never go idle (long-polling, streaming), so
+	// they cannot pin a socket pair forever.
+	if (opts.maxLifetime > 0) {
+		const lifetimeTimer = setTimeout(onTimeout, opts.maxLifetime);
+
+		[clientSocket, socket].forEach((each) => {
+			each.on("close", () => {
+				clearTimeout(lifetimeTimer);
+			});
 		});
 	}
 

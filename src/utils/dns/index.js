@@ -58,14 +58,39 @@ function isBogusIP(ip, bogusRanges, bogusIPs) {
 }
 
 /**
+ * Get the IP address of a resolve result entry.
+ * Plain calls return strings; `{ ttl: true }` calls (as cacheable-lookup makes) return `{ address, ttl }`.
+ * @param {string|{address: string}} entry - Resolve result entry
+ * @returns {string} IP address
+ */
+function addressOf(entry) {
+	if (typeof entry === "string") {
+		return entry;
+	}
+
+	return entry.address;
+}
+
+/**
  * Check if any IP in a result array is bogus.
- * @param {string[]} results - Array of IP address strings
+ * @param {Array<string|{address: string}>} results - IP address strings, or `{ address, ttl }` entries
  * @param {string[]} bogusRanges - Array of ipaddr.js range name strings
  * @param {string[]} [bogusIPs] - Exact IP addresses to treat as bogus (default: none)
  * @returns {boolean} True if any result IP is bogus
  */
 function hasBogusIPs(results, bogusRanges, bogusIPs) {
-	return results.some((ip) => isBogusIP(ip, bogusRanges, bogusIPs));
+	return results.some((entry) => isBogusIP(addressOf(entry), bogusRanges, bogusIPs));
+}
+
+/**
+ * Drop bogus IPs from a result array.
+ * @param {Array<string|{address: string}>} results - IP address strings, or `{ address, ttl }` entries
+ * @param {string[]} bogusRanges - Array of ipaddr.js range name strings
+ * @param {string[]} [bogusIPs] - Exact IP addresses to treat as bogus (default: none)
+ * @returns {Array<string|{address: string}>} Results without bogus entries
+ */
+function withoutBogusIPs(results, bogusRanges, bogusIPs) {
+	return results.filter((entry) => !isBogusIP(addressOf(entry), bogusRanges, bogusIPs));
 }
 
 /**
@@ -85,6 +110,16 @@ function shouldFilterResolve(method, args) {
 	}
 
 	return false;
+}
+
+/**
+ * Determine if a resolve method + args queries AAAA records.
+ * @param {string} method - Resolver method name
+ * @param {Array} args - Arguments passed to the method
+ * @returns {boolean} True for resolve6 and resolve(host, "AAAA")
+ */
+function isIPv6Query(method, args) {
+	return method === "resolve6" || (method === "resolve" && args[1] === "AAAA");
 }
 
 /** @type {string[]} DNS resolver methods to wrap with rate limiting */
@@ -124,7 +159,8 @@ class RandomResolver extends dns.promises.Resolver {
  * @param {Object} [options] - Configuration options
  * @param {string[]} [options.bogusRanges] - ipaddr.js range name strings to treat as bogus (default: DEFAULT_BOGUS_RANGES). Pass [] to disable
  * @param {string[]} [options.bogusIPs] - Exact sinkhole IPs to treat as bogus (default: DEFAULT_BOGUS_IPS). Pass [] to disable
- * @param {number} [options.maxBogusRetries] - Number of retries on bogus results (default: 3, so up to 4 total attempts)
+ * @param {number} [options.maxBogusRetries] - Number of retries on bogus results (default: 3, so up to 4 total attempts). Bogus IPs still present after the last attempt are dropped; if none are left the lookup fails
+ * @param {boolean} [options.ipv6] - Query AAAA records (default: true). false makes resolve6 return [] without a query, so lookups only ever yield IPv4 and a slow or failing AAAA query can't fail them
  * @returns {RandomResolver} Resolver instance with rate-limited random server selection
  */
 module.exports = (servers, options) => {
@@ -132,6 +168,7 @@ module.exports = (servers, options) => {
 	const bogusRanges = Array.isArray(opts.bogusRanges) ? opts.bogusRanges : DEFAULT_BOGUS_RANGES;
 	const bogusIPs = Array.isArray(opts.bogusIPs) ? opts.bogusIPs : DEFAULT_BOGUS_IPS;
 	const maxBogusRetries = typeof opts.maxBogusRetries === "number" ? opts.maxBogusRetries : 3;
+	const ipv6 = opts.ipv6 !== false;
 
 	const serverList = servers || require("../../../data/valid-dns-servers.json")
 		.map((entry) => entry.ip_address);
@@ -143,7 +180,9 @@ module.exports = (servers, options) => {
 	}, 100);
 
 	/**
-	 * Retry a resolve call if results contain bogus IPs.
+	 * Retry a resolve call if results contain bogus IPs. After the last retry
+	 * the bogus IPs are dropped, so a sinkhole answer is never returned (and
+	 * cached by the caller); with nothing left the call fails.
 	 * @param {string} method - Resolver method name
 	 * @param {Array} args - Arguments for the method
 	 * @param {number} retriesLeft - Remaining retries
@@ -152,11 +191,23 @@ module.exports = (servers, options) => {
 	function retryOnBogus(method, args, retriesLeft) {
 		return rateLimitedCall(method, args)
 			.then((results) => {
-				if (retriesLeft <= 0 || !hasBogusIPs(results, bogusRanges, bogusIPs)) {
+				if (!hasBogusIPs(results, bogusRanges, bogusIPs)) {
 					return results;
 				}
 
-				return retryOnBogus(method, args, retriesLeft - 1);
+				if (retriesLeft > 0) {
+					return retryOnBogus(method, args, retriesLeft - 1);
+				}
+
+				const filtered = withoutBogusIPs(results, bogusRanges, bogusIPs);
+
+				// No ENOTFOUND/ENODATA code on purpose: cacheable-lookup would read
+				// those as "no records" and cache the empty answer.
+				if (filtered.length === 0) {
+					throw new Error("DNS returned only bogus IPs for " + args[0]);
+				}
+
+				return filtered;
 			});
 	}
 
@@ -164,6 +215,10 @@ module.exports = (servers, options) => {
 
 	RESOLVE_METHODS.forEach((method) => {
 		resolver[method] = function (...args) {
+			if (!ipv6 && isIPv6Query(method, args)) {
+				return Promise.resolve([]);
+			}
+
 			if ((bogusRanges.length > 0 || bogusIPs.length > 0) && shouldFilterResolve(method, args)) {
 				return retryOnBogus(method, args, maxBogusRetries);
 			}
@@ -177,6 +232,7 @@ module.exports = (servers, options) => {
 
 module.exports.isBogusIP = isBogusIP;
 module.exports.hasBogusIPs = hasBogusIPs;
+module.exports.withoutBogusIPs = withoutBogusIPs;
 module.exports.shouldFilterResolve = shouldFilterResolve;
 module.exports.DEFAULT_BOGUS_RANGES = DEFAULT_BOGUS_RANGES;
 module.exports.DEFAULT_BOGUS_IPS = DEFAULT_BOGUS_IPS;

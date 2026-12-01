@@ -163,4 +163,49 @@ describe("Forward Proxy Client", () => {
 			});
 		});
 	});
+	it("should time out with the handshake phase after the timeout option", (done) => {
+		mockProxy = http.createServer();
+
+		// Accept the TCP connection but never answer the CONNECT
+		mockProxy.on("connect", () => {});
+
+		mockProxy.listen(0, () => {
+			const port = mockProxy.address().port;
+			const proxyUrl = new URL("http://127.0.0.1:" + port);
+			const start = Date.now();
+
+			forwardClient(proxyUrl, { host: "example.com:443" }, { timeout: 100 }).then(() => {
+				done(new Error("Should have rejected"));
+			}).catch((error) => {
+				assert.strictEqual(error.code, "ETIMEDOUT");
+				assert.strictEqual(error.phase, "tcp-connected");
+				assert.strictEqual(error.address, "127.0.0.1");
+				assert.ok(error.message.includes("after 100ms at tcp-connected to 127.0.0.1"));
+				assert.ok(Date.now() - start < 2000);
+				done();
+			});
+		});
+	});
+	it("should report tcp-connected when timing out on a pre-existing socket", (done) => {
+		mockProxy = http.createServer();
+
+		// Accept the CONNECT sent over the existing socket but never answer it
+		mockProxy.on("connect", () => {});
+
+		mockProxy.listen(0, () => {
+			const port = mockProxy.address().port;
+			const proxyUrl = new URL("http://127.0.0.1:" + port);
+			const socket = net.connect({ port: port, host: "127.0.0.1" });
+
+			socket.on("connect", () => {
+				forwardClient(proxyUrl, { host: "example.com:443" }, { socket: socket, timeout: 100 }).then(() => {
+					done(new Error("Should have rejected"));
+				}).catch((error) => {
+					assert.strictEqual(error.code, "ETIMEDOUT");
+					assert.strictEqual(error.phase, "tcp-connected");
+					done();
+				});
+			});
+		});
+	});
 });

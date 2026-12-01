@@ -42,10 +42,14 @@ describe("Server arguments", () => {
 		const down = new PassThrough();
 
 		it("should accept an options object", () => {
-			assert.deepStrictEqual(args.bind({ up: up, down: down, idleTimeout: 5 }, undefined, undefined, {}), {
+			const headers = { "X-Test": "1" };
+
+			assert.deepStrictEqual(args.bind({ up: up, down: down, idleTimeout: 5, headers: headers }, undefined, undefined, {}), {
 				up: up,
 				down: down,
-				idleTimeout: 5
+				idleTimeout: 5,
+				maxLifetime: undefined,
+				headers: headers
 			});
 		});
 
@@ -53,7 +57,9 @@ describe("Server arguments", () => {
 			assert.deepStrictEqual(args.bind(up, down, { idleTimeout: 5 }, {}), {
 				up: up,
 				down: down,
-				idleTimeout: 5
+				idleTimeout: 5,
+				maxLifetime: undefined,
+				headers: undefined
 			});
 		});
 
@@ -61,13 +67,21 @@ describe("Server arguments", () => {
 			assert.deepStrictEqual(args.bind(undefined, undefined, { idleTimeout: 5 }, {}), {
 				up: undefined,
 				down: undefined,
-				idleTimeout: 5
+				idleTimeout: 5,
+				maxLifetime: undefined,
+				headers: undefined
 			});
 		});
 
 		it("should fall back to the server default idleTimeout", () => {
 			assert.strictEqual(args.bind(undefined, undefined, undefined, { idleTimeout: 7 }).idleTimeout, 7);
 			assert.strictEqual(args.bind({ up: up }, undefined, undefined, { idleTimeout: 7 }).idleTimeout, 7);
+		});
+
+		it("should fall back to the server default maxLifetime and let bind override it", () => {
+			assert.strictEqual(args.bind(undefined, undefined, undefined, { maxLifetime: 9 }).maxLifetime, 9);
+			assert.strictEqual(args.bind({ maxLifetime: 4 }, undefined, undefined, { maxLifetime: 9 }).maxLifetime, 4);
+			assert.strictEqual(args.bind({ maxLifetime: 0 }, undefined, undefined, { maxLifetime: 9 }).maxLifetime, 0);
 		});
 
 		it("should let bind's idleTimeout override the server default, including 0", () => {

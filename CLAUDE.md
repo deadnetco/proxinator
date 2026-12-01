@@ -16,19 +16,19 @@ Proxinator is a composable Node.js proxy toolkit library supporting forward (HTT
 ## Module Map
 
 ### Proxy Components (`src/proxy/`)
-- `src/proxy/server/forward/index.js` — HTTP CONNECT proxy server. CONNECT only: plain proxy requests get 405 (unless a wrapped http.Server already has a request listener). Emits "connection", "close", "error" events. Connection objects provide auth parsing, destination info, bind/error/end methods. Tracks active connections via `connectionCount()`
+- `src/proxy/server/forward/index.js` — HTTP CONNECT proxy server. CONNECT only: plain proxy requests get 405 (unless a wrapped http.Server already has a request listener). Emits "connection", "close", "error" events. Connection objects provide auth parsing, destination info, bind/error/end methods. Tracks active connections via `connectionCount()`. Factory option `proxyAgent` sets the Proxy-agent header; `bind({ headers })` adds headers to the 200
 - `src/proxy/server/reverse/index.js` — TCP reverse proxy server with SNI extraction. Emits "connection", "close", "error" events. Connection objects provide waitSNI, bind/error/end. Tracks active connections via `connectionCount()`
 - `src/proxy/server/socks5/index.js` — SOCKS5 proxy server. Emits "connection", "close", "error" events. Connection objects provide getAuth, getDestination, bind/error/end. Supports no-auth and username/password auth. Optional `authenticate` option for protocol-level credential validation. Tracks active connections via `connectionCount()`
-- `src/proxy/client/forward/index.js` — Opens a TCP tunnel through an upstream HTTP CONNECT proxy (HTTP is only the handshake; resolves to a plain socket to the target). Accepts optional `{ lookup, socket, family }`. When `socket` provided, sends CONNECT over existing connection. Returns Promise<net.Socket>
+- `src/proxy/client/forward/index.js` — Opens a TCP tunnel through an upstream HTTP CONNECT proxy (HTTP is only the handshake; resolves to a plain socket to the target). Accepts optional `{ lookup, socket, family, timeout }`. When `socket` provided, sends CONNECT over existing connection. `timeout` (default 30s) rejects with `code: "ETIMEDOUT"`, `phase` and resolved `address`. Returns Promise<net.Socket>
 - `src/proxy/client/reverse/index.js` — Direct TCP connection. Accepts optional `{ lookup, socket, family }`. When `socket` provided, returns it directly (passthrough). Returns Promise<net.Socket>
 - `src/proxy/client/socks5/index.js` — Connects through upstream SOCKS5 proxy via `socks` package. Accepts optional `{ lookup, socket }`. When `socket` provided, sends SOCKS handshake over existing connection. Supports username/password auth from URL. Returns Promise<net.Socket>
 - `src/proxy/client/chain/index.js` — Chains array of proxy URLs into a single tunnel. Protocol from URL determines client per hop (http/https → forward, socks5 → socks5). Empty array falls back to reverse (direct). Accepts optional `{ lookup, family }` for first hop only
 - `src/proxy/client/agent/index.js` — Creates an http.Agent that tunnels connections through a proxy chain. Drop-in for http.request/https.request options.agent. Accepts proxy array and optional `{ lookup, family, connect }`. The `connect` option transforms the tunnel target URL for split IP+SNI support
 
 ### Utilities (`src/utils/`)
-- `src/utils/tunnel/index.js` — Shared bind() data path for all servers: pipes both ways, forwards half-close with end() (allowHalfOpen on both sockets), destroys both on error (ECONNRESET/EPIPE/write-after-end not reported), optional `idleTimeout` with `onTimeout`. Servers' `bind()` delegate here and emit "timeout" on idle close
+- `src/utils/tunnel/index.js` — Shared bind() data path for all servers: pipes both ways, forwards half-close with end() (allowHalfOpen on both sockets), destroys both on error (ECONNRESET/EPIPE/write-after-end not reported), optional `idleTimeout` and `maxLifetime` (hard cap even with traffic), both reported once via `onTimeout`. Servers' `bind()` delegate here and emit "timeout" on idle close
 - `src/utils/sni/index.js` — TLS ClientHello parser (isClientHello, isComplete, parseSNI). Reassembles a ClientHello split across TCP segments / TLS records; `isComplete` tells callers when to stop buffering. Reverse server `waitSNI` buffers up to 64KB waiting for a complete hello
-- `src/utils/dns/index.js` — Factory returning RandomResolver with rate limiting, random server selection, and bogus IP filtering. Accepts optional server list (defaults to built-in list) and options (`bogusRanges`, `bogusIPs`, `maxBogusRetries`). Retries resolve4/resolve6/resolve(A/AAAA) when results contain IPs in bogus ranges (loopback, private, etc.) or known censorship sinkhole IPs (Great Firewall / Russian ISP block pages, `DEFAULT_BOGUS_IPS`). Exports `isBogusIP`, `hasBogusIPs`, `shouldFilterResolve`, `DEFAULT_BOGUS_RANGES`, `DEFAULT_BOGUS_IPS`
+- `src/utils/dns/index.js` — Factory returning RandomResolver with rate limiting, random server selection, and bogus IP filtering. Accepts optional server list (defaults to built-in list) and options (`bogusRanges`, `bogusIPs`, `maxBogusRetries`, `ipv6`). Retries resolve4/resolve6/resolve(A/AAAA) when results contain IPs in bogus ranges (loopback, private, etc.) or known censorship sinkhole IPs (Great Firewall / Russian ISP block pages, `DEFAULT_BOGUS_IPS`); after the last retry bogus IPs are dropped and an all-bogus answer rejects (no ENOTFOUND code, so cacheable-lookup does not cache it). Handles both string results and `{ address, ttl }` entries (cacheable-lookup always asks with `{ ttl: true }`). `ipv6: false` makes AAAA queries return [] without a query. Exports `isBogusIP`, `hasBogusIPs`, `withoutBogusIPs`, `shouldFilterResolve`, `DEFAULT_BOGUS_RANGES`, `DEFAULT_BOGUS_IPS`
 - `src/utils/dns-cache/index.js` — Factory returning cacheable-lookup instance. Accepts optional resolver, defaults to system DNS
 - `src/utils/dns-lookup/index.js` — Convenience factory chaining dns + dnsCache. Accepts optional `(servers, options)` and forwards options to dns factory. Returns a lookup function ready for client options
 - `src/utils/balancer/index.js` — Weighted random load balancer (push, delete, getRandomCandidate)
@@ -74,14 +74,14 @@ Servers emit events:
 - `connection` — new connection accepted (connection wrapper object)
 - `close` — connection socket closed
 - `error` — socket error during bind or SNI parsing (replaces console.error)
-- `timeout` — tunnel closed by bind's `idleTimeout` option
+- `timeout` — tunnel closed by bind's `idleTimeout` or `maxLifetime` option
 
 Each connection object wraps the raw socket and provides:
 - Address helpers (getHost, getPort, getRemoteHost, etc.)
 - Protocol-specific methods (getAuth, getDestination for forward/socks5; waitSNI for reverse)
-- `bind(socket, { up?, down?, idleTimeout? })` for bidirectional piping (via `src/utils/tunnel`). Positional `bind(socket, up, down, options)` still accepted
+- `bind(socket, { up?, down?, idleTimeout?, maxLifetime?, headers? })` for bidirectional piping (`headers` is forward-only: extra headers on the 200) (via `src/utils/tunnel`). Positional `bind(socket, up, down, options)` still accepted
 
-Server factories all take `(server?, options?)` — either may be omitted (`forward({ idleTimeout })`). `options.idleTimeout` is the default for every bind(). Argument normalisation lives in `src/proxy/server/arguments`
+Server factories all take `(server?, options?)` — either may be omitted (`forward({ idleTimeout })`). `options.idleTimeout` / `options.maxLifetime` are the defaults for every bind(). Argument normalisation lives in `src/proxy/server/arguments`
 
 Servers track active connections via `_connections` Set and expose `connectionCount()`.
 

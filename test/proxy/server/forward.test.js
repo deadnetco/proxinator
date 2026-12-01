@@ -295,6 +295,74 @@ describe("Forward Proxy Server", () => {
 		});
 	});
 
+	it("should send bind headers and the proxyAgent option on the 200 response", (done) => {
+		proxy = createForwardServer({ proxyAgent: "Test-Proxy" });
+
+		const targetServer = net.createServer(() => {});
+		extraServers.push(targetServer);
+
+		proxy.on("connection", (connection) => {
+			targetServer.listen(0, () => {
+				const target = net.connect({ port: targetServer.address().port, host: "127.0.0.1" });
+
+				target.on("connect", () => {
+					connection.bind(target, { headers: { "X-Upstream-Proxy": "http://upstream:8080" } });
+				});
+
+				target.on("error", () => {});
+			});
+		});
+
+		proxy.http.listen(0, () => {
+			const req = http.request({
+				host: "127.0.0.1",
+				port: proxy.http.address().port,
+				method: "CONNECT",
+				path: "example.com:443"
+			});
+
+			req.end();
+
+			req.on("connect", (res, socket) => {
+				assert.strictEqual(res.statusCode, 200);
+				assert.strictEqual(res.headers["x-upstream-proxy"], "http://upstream:8080");
+				assert.strictEqual(res.headers["proxy-agent"], "Test-Proxy");
+				socket.destroy();
+				done();
+			});
+
+			req.on("error", () => {});
+		});
+	});
+
+	it("should send error headers and the proxyAgent option on error responses", (done) => {
+		proxy = createForwardServer({ proxyAgent: "Test-Proxy" });
+
+		proxy.on("connection", (connection) => {
+			connection.error(new Error("Auth required"), 407, { "Proxy-Authenticate": "Basic realm=\"Proxy auth\"" });
+		});
+
+		proxy.http.listen(0, () => {
+			const req = http.request({
+				host: "127.0.0.1",
+				port: proxy.http.address().port,
+				method: "CONNECT",
+				path: "example.com:443"
+			});
+
+			req.end();
+
+			req.on("connect", (res) => {
+				assert.strictEqual(res.statusCode, 407);
+				assert.strictEqual(res.headers["proxy-authenticate"], "Basic realm=\"Proxy auth\"");
+				assert.strictEqual(res.headers["proxy-agent"], "Test-Proxy");
+				done();
+			});
+
+			req.on("error", () => {});
+		});
+	});
+
 	it("should bind with up transform stream", (done) => {
 		const { Transform } = require("stream");
 		proxy = createForwardServer();

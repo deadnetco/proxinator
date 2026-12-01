@@ -43,13 +43,13 @@ module.exports = {
 
 	/**
 	 * Normalise bind() arguments.
-	 * Accepts `(options)` with `{ up, down, idleTimeout }`, or the positional
+	 * Accepts `(options)` with `{ up, down, idleTimeout, maxLifetime, headers }`, or the positional
 	 * `(up, down, options)` form.
 	 * @param {Object|stream.Transform} [upOrOptions]
 	 * @param {stream.Transform} [down]
 	 * @param {Object} [options]
-	 * @param {Object} defaults - Server-level defaults (e.g. idleTimeout)
-	 * @returns {{up: (stream.Transform|undefined), down: (stream.Transform|undefined), idleTimeout: (number|undefined)}}
+	 * @param {Object} defaults - Server-level defaults (idleTimeout, maxLifetime)
+	 * @returns {{up: (stream.Transform|undefined), down: (stream.Transform|undefined), idleTimeout: (number|undefined), maxLifetime: (number|undefined), headers: (Object|undefined)}}
 	 */
 	bind: (upOrOptions, down, options, defaults) => {
 		let given = options || {};
@@ -68,10 +68,18 @@ module.exports = {
 			idleTimeout = given.idleTimeout;
 		}
 
+		let maxLifetime = defaults.maxLifetime;
+
+		if (given.maxLifetime !== undefined) {
+			maxLifetime = given.maxLifetime;
+		}
+
 		return {
 			up: up,
 			down: downStream,
-			idleTimeout: idleTimeout
+			idleTimeout: idleTimeout,
+			maxLifetime: maxLifetime,
+			headers: given.headers
 		};
 	}
 };

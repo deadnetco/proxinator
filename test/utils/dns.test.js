@@ -3,6 +3,8 @@ const dgram = require("dgram");
 const createResolver = require("../../src/utils/dns");
 const isBogusIP = createResolver.isBogusIP;
 const hasBogusIPs = createResolver.hasBogusIPs;
+const withoutBogusIPs = createResolver.withoutBogusIPs;
+const createCache = require("../../src/utils/dns-cache");
 const shouldFilterResolve = createResolver.shouldFilterResolve;
 const DEFAULT_BOGUS_RANGES = createResolver.DEFAULT_BOGUS_RANGES;
 const DEFAULT_BOGUS_IPS = createResolver.DEFAULT_BOGUS_IPS;
@@ -10,10 +12,11 @@ const DEFAULT_BOGUS_IPS = createResolver.DEFAULT_BOGUS_IPS;
 /**
  * Build a minimal DNS response buffer for an A record query.
  * @param {Buffer} query - The original DNS query packet
- * @param {string} ip - IPv4 address to return
+ * @param {string|string[]} ipOrIps - IPv4 address(es) to return
  * @returns {Buffer} DNS response buffer
  */
-function buildDnsResponse(query, ip) {
+function buildDnsResponse(query, ipOrIps) {
+	const ips = Array.isArray(ipOrIps) ? ipOrIps : [ipOrIps];
 	const id = query.slice(0, 2);
 	const questionSection = query.slice(12);
 
@@ -25,34 +28,37 @@ function buildDnsResponse(query, ip) {
 	offset += 5; // null byte + QTYPE (2) + QCLASS (2)
 
 	const question = questionSection.slice(0, offset);
-	const parts = ip.split(".").map((p) => parseInt(p, 10));
 
-	// Header: ID, flags (response+noerror), 1 question, 1 answer, 0 auth, 0 additional
+	// Header: ID, flags (response+noerror), 1 question, N answers, 0 auth, 0 additional
 	const header = Buffer.from([
 		id[0], id[1],
 		0x81, 0x80,
 		0x00, 0x01,
-		0x00, 0x01,
+		0x00, ips.length,
 		0x00, 0x00,
 		0x00, 0x00
 	]);
 
 	// Answer: pointer to name in question (0xC00C), type A, class IN, TTL 60, rdlength 4, IP
-	const answer = Buffer.from([
-		0xC0, 0x0C,
-		0x00, 0x01,
-		0x00, 0x01,
-		0x00, 0x00, 0x00, 0x3C,
-		0x00, 0x04,
-		parts[0], parts[1], parts[2], parts[3]
-	]);
+	const answers = ips.map((ip) => {
+		const parts = ip.split(".").map((p) => parseInt(p, 10));
 
-	return Buffer.concat([header, question, answer]);
+		return Buffer.from([
+			0xC0, 0x0C,
+			0x00, 0x01,
+			0x00, 0x01,
+			0x00, 0x00, 0x00, 0x3C,
+			0x00, 0x04,
+			parts[0], parts[1], parts[2], parts[3]
+		]);
+	});
+
+	return Buffer.concat([header, question].concat(answers));
 }
 
 /**
  * Create a mock UDP DNS server that returns controlled IP responses.
- * @param {string[]} responses - Array of IPv4 addresses to return in order (cycles last one)
+ * @param {Array<string|string[]>} responses - IPv4 address(es) to return per query, in order (repeats the last one)
  * @param {Function} callback - Called with (server, port) when ready
  * @returns {void}
  */
@@ -195,6 +201,23 @@ describe("DNS", () => {
 		});
 	});
 
+	describe("hasBogusIPs with { address, ttl } entries", () => {
+		it("should detect a bogus address in ttl entries", () => {
+			assert.strictEqual(hasBogusIPs([{ address: "8.8.8.8", ttl: 60 }, { address: "81.200.2.238", ttl: 60 }], DEFAULT_BOGUS_RANGES, DEFAULT_BOGUS_IPS), true);
+		});
+
+		it("should return false for clean ttl entries", () => {
+			assert.strictEqual(hasBogusIPs([{ address: "8.8.8.8", ttl: 60 }], DEFAULT_BOGUS_RANGES, DEFAULT_BOGUS_IPS), false);
+		});
+	});
+
+	describe("withoutBogusIPs", () => {
+		it("should drop bogus strings and ttl entries", () => {
+			assert.deepStrictEqual(withoutBogusIPs(["127.0.0.1", "8.8.8.8"], DEFAULT_BOGUS_RANGES, DEFAULT_BOGUS_IPS), ["8.8.8.8"]);
+			assert.deepStrictEqual(withoutBogusIPs([{ address: "81.200.2.238", ttl: 1 }, { address: "1.1.1.1", ttl: 1 }], DEFAULT_BOGUS_RANGES, DEFAULT_BOGUS_IPS), [{ address: "1.1.1.1", ttl: 1 }]);
+		});
+	});
+
 	describe("shouldFilterResolve", () => {
 		it("should return true for resolve4", () => {
 			assert.strictEqual(shouldFilterResolve("resolve4", ["example.com"]), true);
@@ -294,7 +317,7 @@ describe("DNS", () => {
 			});
 		});
 
-		it("should exhaust retries and return bogus result when all attempts fail", (done) => {
+		it("should exhaust retries and fail when every answer is bogus", (done) => {
 			// All queries return bogus
 			createMockDnsServer(["0.0.0.0"], (server, port) => {
 				mockServer = server;
@@ -303,10 +326,80 @@ describe("DNS", () => {
 				});
 
 				resolver.resolve4("example.com")
-					.then((results) => {
-						// After 1 initial + 2 retries = 3 total queries, returns the bogus result
-						assert.deepStrictEqual(results, ["0.0.0.0"]);
+					.then(() => {
+						done(new Error("Should have rejected"));
+					})
+					.catch((error) => {
+						// 1 initial + 2 retries = 3 total queries
+						assert.ok(error.message.includes("only bogus IPs for example.com"));
+						assert.strictEqual(error.code, undefined);
 						assert.strictEqual(server.getQueryCount(), 3);
+						done();
+					})
+					.catch(done);
+			});
+		});
+
+		it("should drop bogus IPs that are still mixed in after the last retry", (done) => {
+			createMockDnsServer([["81.200.2.238", "93.184.216.34"]], (server, port) => {
+				mockServer = server;
+				const resolver = createResolver(["127.0.0.1:" + port], {
+					maxBogusRetries: 1
+				});
+
+				resolver.resolve4("example.com")
+					.then((results) => {
+						assert.deepStrictEqual(results, ["93.184.216.34"]);
+						assert.strictEqual(server.getQueryCount(), 2);
+						done();
+					})
+					.catch(done);
+			});
+		});
+
+		it("should filter { ttl: true } results, as cacheable-lookup requests them", (done) => {
+			createMockDnsServer(["81.200.2.238", "93.184.216.34"], (server, port) => {
+				mockServer = server;
+				const resolver = createResolver(["127.0.0.1:" + port]);
+
+				resolver.resolve4("example.com", { ttl: true })
+					.then((results) => {
+						assert.deepStrictEqual(results, [{ address: "93.184.216.34", ttl: 60 }]);
+						assert.strictEqual(server.getQueryCount(), 2);
+						done();
+					})
+					.catch(done);
+			});
+		});
+
+		it("should never hand a sinkhole to cacheable-lookup", (done) => {
+			createMockDnsServer(["81.200.2.238", "93.184.216.34"], (server, port) => {
+				mockServer = server;
+				const resolver = createResolver(["127.0.0.1:" + port], { ipv6: false });
+				const cache = createCache(resolver);
+
+				cache.lookupAsync("example.com")
+					.then((result) => {
+						assert.strictEqual(result.address, "93.184.216.34");
+						assert.strictEqual(result.family, 4);
+						done();
+					})
+					.catch(done);
+			});
+		});
+
+		it("should not query AAAA records when ipv6 is false", (done) => {
+			createMockDnsServer(["93.184.216.34"], (server, port) => {
+				mockServer = server;
+				const resolver = createResolver(["127.0.0.1:" + port], { ipv6: false });
+
+				Promise.all([
+					resolver.resolve6("example.com"),
+					resolver.resolve("example.com", "AAAA")
+				])
+					.then((results) => {
+						assert.deepStrictEqual(results, [[], []]);
+						assert.strictEqual(server.getQueryCount(), 0);
 						done();
 					})
 					.catch(done);

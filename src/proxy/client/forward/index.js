@@ -4,13 +4,14 @@
  */
 const http = require("http");
 const https = require("https");
+const net = require("net");
 
 const protocol = {
 	http,
 	https
 };
 
-/** @type {number} CONNECT handshake timeout in ms */
+/** @type {number} Default CONNECT handshake timeout in ms */
 const CONNECT_TIMEOUT = 30000;
 
 /**
@@ -21,10 +22,12 @@ const CONNECT_TIMEOUT = 30000;
  * @param {Function} [options.lookup] - DNS lookup function (e.g. cache.lookup from cacheable-lookup). Uses system DNS when omitted.
  * @param {net.Socket} [options.socket] - Pre-existing socket to send CONNECT through (for proxy chaining). Skips lookup when provided.
  * @param {number} [options.family] - IP address family (4 or 6). Restricts DNS resolution to IPv4 or IPv6 only.
+ * @param {number} [options.timeout] - CONNECT handshake timeout in ms (default: 30000)
  * @returns {Promise<net.Socket>} Connected socket tunneled through the proxy
  */
 module.exports = (proxy, host, options) => {
 	const opts = options || {};
+	const timeout = opts.timeout > 0 ? opts.timeout : CONNECT_TIMEOUT;
 
 	return new Promise((resolve, reject) => {
 		const protocolName = proxy.protocol.split(":")[0];
@@ -63,10 +66,45 @@ module.exports = (proxy, host, options) => {
 			).toString("base64")}`;
 		}
 
+		// Handshake progress and the resolved proxy address, so a timeout tells
+		// a dead TCP dial apart from a slow TLS handshake or a proxy that never
+		// answers the CONNECT - and a bad DNS answer from all of them.
+		let phase = "pre-socket";
+		let address = net.isIP(proxy.hostname) ? proxy.hostname : "unresolved";
+
 		const req = protocol[protocolName].request(requestOptions);
 
-		req.setTimeout(CONNECT_TIMEOUT, () => {
-			req.destroy(new Error(`CONNECT timeout after ${CONNECT_TIMEOUT}ms (${proxy.toString()}) (${host})`));
+		req.on("socket", (socket) => {
+			// A pre-existing socket (proxy chaining) is already connected, so
+			// "connect" never fires on it
+			phase = socket.connecting === false ? "tcp-connected" : "tcp-pending";
+
+			if(socket.remoteAddress) {
+				address = socket.remoteAddress;
+			}
+
+			socket.once("lookup", (error, resolved) => {
+				if(!error) {
+					address = resolved;
+				}
+			});
+
+			socket.once("connect", () => {
+				phase = "tcp-connected";
+			});
+
+			socket.once("secureConnect", () => {
+				phase = "tls-connected";
+			});
+		});
+
+		req.setTimeout(timeout, () => {
+			const error = new Error(`CONNECT timeout after ${timeout}ms at ${phase} to ${address} (${proxy.toString()}) (${host})`);
+			error.code = "ETIMEDOUT";
+			error.phase = phase;
+			error.address = address;
+
+			req.destroy(error);
 		});
 
 		req.end();
