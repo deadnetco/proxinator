@@ -16,9 +16,11 @@ const DEFAULT_BOGUS_RANGES = [
 
 /**
  * Sinkhole IPs that censoring resolvers hand out instead of the real answer.
- * The Great Firewall of China and Russian ISPs (enforcing the national
- * blocklist) answer blocked domains - VPN and proxy hosts among them - with a
- * block page or blackhole address that refuses or drops every connection.
+ * The Great Firewall of China, Russian ISPs (enforcing the national
+ * blocklist) and resolvers behind web filters such as FortiGuard answer
+ * blocked domains - VPN and proxy hosts among them - with a block page or
+ * blackhole address that refuses or drops every connection, or serves a
+ * self-signed certificate.
  * Treating these answers as bogus makes the resolver retry on another random
  * server, so lookups keep working even when the picked server sits behind a
  * DNS block in one of those countries.
@@ -31,7 +33,9 @@ const DEFAULT_BOGUS_IPS = [
 	"109.71.197.10",
 	// Akamai addresses filtering resolvers answer for *.proxy.nordvpn.com
 	"104.77.161.196",
-	"2.18.188.209"
+	"2.18.188.209",
+	// FortiGuard web filter block page (resolvers behind FortiGate DNS filtering)
+	"208.91.112.55"
 ];
 
 /** @type {string[]} Resolve methods that return IP addresses and should be filtered */
